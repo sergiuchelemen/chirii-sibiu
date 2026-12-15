@@ -1,8 +1,12 @@
-"""Telegram notifications for new listings (no-op when the bot isn't configured)."""
+"""Telegram notifications for new listings (no-op when the bot isn't configured).
+
+Never log a requests exception or URL here: the bot token is part of the API URL, and the
+GitHub Actions logs of a public repository are public.
+"""
 import html
 import logging
 import os
-from typing import List
+from typing import List, Optional
 
 import requests
 
@@ -38,31 +42,77 @@ def _caption(item: dict) -> str:
     return "\n".join(lines)
 
 
+def _config():
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    return (token, chat) if token and chat else (None, None)
+
+
+def _post(token: str, method: str, data: dict) -> Optional[str]:
+    """Call the Bot API. Returns None on success, otherwise Telegram's error text (token-free)."""
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{token}/{method}", data=data, timeout=30)
+    except requests.RequestException as e:
+        return f"network error ({type(e).__name__})"
+    if r.ok:
+        return None
+    try:
+        return f"HTTP {r.status_code}: {r.json().get('description', '')}"
+    except ValueError:
+        return f"HTTP {r.status_code}"
+
+
+def _send_item(token: str, chat: str, item: dict) -> Optional[str]:
+    cap = _caption(item)
+    if item.get("image"):
+        if _post(token, "sendPhoto", {"chat_id": chat, "photo": item["image"], "caption": cap,
+                                      "parse_mode": "HTML"}) is None:
+            return None
+    return _post(token, "sendMessage", {"chat_id": chat, "text": cap, "parse_mode": "HTML"})
+
+
 def send_new(items: List[dict], site_url: str = "") -> None:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat = os.environ.get("TELEGRAM_CHAT_ID")
-    if not token or not chat or not items:
+    token, chat = _config()
+    if not token or not items:
         if items:
             log.info("Telegram not configured; %d new listing(s) not sent", len(items))
         return
-    api = f"https://api.telegram.org/bot{token}"
     for item in items[:MAX_PER_RUN]:
-        cap = _caption(item)
-        try:
-            if item.get("image"):
-                r = requests.post(f"{api}/sendPhoto", timeout=30, data={
-                    "chat_id": chat, "photo": item["image"], "caption": cap, "parse_mode": "HTML"})
-                if r.ok:
-                    continue
-            requests.post(f"{api}/sendMessage", timeout=30, data={
-                "chat_id": chat, "text": cap, "parse_mode": "HTML",
-                "disable_web_page_preview": "false"}).raise_for_status()
-        except requests.RequestException as e:
-            log.warning("Telegram send failed: %s", e)
+        err = _send_item(token, chat, item)
+        if err:
+            log.warning("Telegram send failed: %s", err)
     rest = len(items) - MAX_PER_RUN
     if rest > 0:
         text = f"…și încă {rest} anunțuri noi."
         if site_url:
             text += f' <a href="{html.escape(site_url)}">Vezi toate</a>'
-        requests.post(f"{api}/sendMessage", timeout=30,
-                      data={"chat_id": chat, "text": text, "parse_mode": "HTML"})
+        _post(token, "sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML"})
+
+
+def send_test(items: List[dict], site_url: str = "") -> bool:
+    """Send a test message plus a few sample listings. Returns False (and explains why) on failure."""
+    token, chat = _config()
+    if not token:
+        log.error("Test failed: secrets TELEGRAM_BOT_TOKEN and/or TELEGRAM_CHAT_ID are not set "
+                  "(Settings → Secrets and variables → Actions).")
+        return False
+    intro = "🧪 <b>Test Chirii Sibiu</b>\nDacă vezi mesajul ăsta, notificările merg. Mai jos, ultimele anunțuri:"
+    if site_url:
+        intro += f'\n<a href="{html.escape(site_url)}">Deschide site-ul</a>'
+    err = _post(token, "sendMessage", {"chat_id": chat, "text": intro, "parse_mode": "HTML"})
+    if err:
+        hint = ""
+        if "401" in err:
+            hint = " → tokenul e greșit (verifică TELEGRAM_BOT_TOKEN)."
+        elif "chat not found" in err.lower() or "400" in err:
+            hint = " → chat ID greșit, sau nu ai apăsat Start / nu i-ai scris botului încă."
+        elif "403" in err:
+            hint = " → botul nu are voie să-ți scrie: deschide-l în Telegram și apasă Start."
+        log.error("Test failed: %s%s", err, hint)
+        return False
+    for item in items:
+        err = _send_item(token, chat, item)
+        if err:
+            log.warning("Sample listing failed: %s", err)
+    log.info("Test sent: intro + %d sample listing(s)", len(items))
+    return True

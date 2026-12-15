@@ -8,6 +8,10 @@ on:
       pages:
         description: "Pages per source (use 5+ for the first fill)"
         default: "2"
+      test_telegram:
+        description: "Only send a Telegram test message (no scraping)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,7 +34,15 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      - name: Telegram test
+        if: ${{ github.event.inputs.test_telegram == 'true' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m scraper.run --test-notify 3
+
       - name: Scrape
+        if: ${{ github.event.inputs.test_telegram != 'true' }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -38,6 +50,7 @@ jobs:
         run: python -m scraper.run --pages "${{ github.event.inputs.pages || '2' }}"
 
       - name: Commit data
+        if: ${{ github.event.inputs.test_telegram != 'true' }}
         run: |
           git config user.name "chirii-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

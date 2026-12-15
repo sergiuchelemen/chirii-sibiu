@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .common import Http, now_iso
 from .enrich import clean_floor, detect_zone, price_eur
-from .notify import send_new
+from .notify import send_new, send_test
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "data" / "listings.json"
@@ -194,17 +194,38 @@ def new_groups(db: dict, run_ts: str):
     return out
 
 
+def sample_groups(db: dict, n: int):
+    """The n most recently posted apartments, shaped like new_groups() output."""
+    by_group = defaultdict(list)
+    for v in db.values():
+        by_group[v.get("group", v["id"])].append(v)
+    out = []
+    for items in by_group.values():
+        main = next((i for i in items if i["id"] == i.get("group")), items[0])
+        out.append({**main, "image": (main.get("images") or [None])[0],
+                    "links": [(i["source"], i["url"]) for i in items]})
+    out.sort(key=lambda x: x.get("posted_at") or "", reverse=True)
+    return out[:n]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pages", type=int, default=2)
     ap.add_argument("--sources", default=",".join(SOURCES))
     ap.add_argument("--no-notify", action="store_true")
+    ap.add_argument("--test-notify", type=int, metavar="N", default=0,
+                    help="only send a Telegram test with the N newest apartments, no scraping")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     cfg = load_json(CONFIG, {})
     store = load_json(DATA, {})
     db = {l["id"]: l for l in store.get("listings", [])}
+    site_url = os.environ.get("SITE_URL") or cfg.get("site_url", "")
+
+    if args.test_notify:
+        samples = sample_groups(db, args.test_notify)
+        return 0 if send_test(samples, site_url) else 1
     first_run = not db
     run_ts = now_iso()
 
@@ -226,7 +247,7 @@ def main(argv=None) -> int:
     if first_run:
         log.info("First run: not notifying about %d existing listings", len(fresh))
     elif not args.no_notify:
-        send_new(to_send, os.environ.get("SITE_URL") or cfg.get("site_url", ""))
+        send_new(to_send, site_url)
 
     listings = sorted(db.values(), key=lambda v: (v.get("posted_at") or v["first_seen"]), reverse=True)
     DATA.parent.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,9 @@
+{
+  "site_url": "",
+  "notify": {
+    "max_price_eur": null,
+    "min_price_eur": null,
+    "rooms": null,
+    "only_private": false
+  }
+}
